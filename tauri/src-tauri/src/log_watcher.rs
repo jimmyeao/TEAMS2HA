@@ -298,7 +298,10 @@ async fn open_log(
         log::info!("LogWatcher: opening {}", path.display());
         // Scan the last 256 KB for the most recent presence entry before
         // tailing, so we report current status immediately.
-        if let Some(presence) = scan_last_presence(&mut reader) {
+        // Falls back to older logs when presence hasn't changed since this one started.
+        if let Some(presence) =
+            scan_last_presence(&mut reader).or_else(|| presence_from_older_logs(path))
+        {
             log::info!("LogWatcher: initial presence → {presence}");
             let _ = tx.send(LogEvent::PresenceChanged(presence)).await;
         }
@@ -366,9 +369,43 @@ fn extract_unread_count(line: &str) -> Option<u32> {
 
 /// Read the last 256 KB of the log file and return the most recent presence value.
 fn scan_last_presence(reader: &mut BufReader<File>) -> Option<String> {
-    const SCAN_BYTES: u64 = 256 * 1024;
+    last_presence_in(reader, 256 * 1024)
+}
+
+/// How many predecessor logs `presence_from_older_logs` will look through.
+/// Teams rotates roughly hourly, so this covers most of a working day.
+const MAX_OLDER_LOGS: usize = 10;
+
+/// Teams only logs `UserPresenceAction` when presence *changes*, so a status
+/// set before the current file was created is not in it at all. Without this,
+/// a restart (an auto-update is enough) while presence is unchanged leaves
+/// MQTT publishing "Unknown" until the user's status next changes. Walk the
+/// older `MSTeams_*` logs in the same folder, newest first, and take the most
+/// recent presence from the first one that has any.
+fn presence_from_older_logs(current: &Path) -> Option<String> {
+    let dir = current.parent()?;
+    let mut older: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().starts_with("MSTeams_"))
+        .map(|e| e.path())
+        .filter(|p| p != current)
+        .filter_map(|p| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p)))
+        .collect();
+    older.sort_by_key(|e| std::cmp::Reverse(e.0));
+
+    older.into_iter().take(MAX_OLDER_LOGS).find_map(|(_, p)| {
+        let mut reader = BufReader::new(File::open(&p).ok()?);
+        let found = last_presence_in(&mut reader, u64::MAX)?;
+        log::info!("LogWatcher: presence taken from older log {}", p.display());
+        Some(found)
+    })
+}
+
+/// Return the most recent presence value in the last `max_bytes` of the file.
+fn last_presence_in(reader: &mut BufReader<File>, max_bytes: u64) -> Option<String> {
     let file_len = reader.seek(SeekFrom::End(0)).ok()?;
-    let start = file_len.saturating_sub(SCAN_BYTES);
+    let start = file_len.saturating_sub(max_bytes);
     reader.seek(SeekFrom::Start(start)).ok()?;
 
     let mut last = None;
@@ -829,5 +866,34 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(LogEvent::MeetingChanged(false))));
         assert!(!calls.in_call(), "a call cannot survive a suspend");
         let _ = std::fs::remove_file(path);
+    }
+
+    // Teams only logs presence on change, so after a restart the current file can
+    // hold none; startup must then take it from the newest older log that has one.
+    #[tokio::test]
+    async fn initial_presence_falls_back_to_older_logs() {
+        use std::time::{Duration, SystemTime};
+        let dir = std::env::temp_dir().join(format!("teams2ha-test-{}-older", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let presence = |a: &str| {
+            format!("native_modules::UserDataCrossCloudModule: Received Action: UserPresenceAction: {{cloud_context: https://teams.microsoft.com, availability: {a}}}")
+        };
+        let write = |name: &str, lines: &[String], age_secs: u64| {
+            let p = dir.join(name);
+            std::fs::write(&p, lines.join("\n") + "\n").expect("write");
+            let f = std::fs::File::options().write(true).open(&p).expect("open");
+            f.set_modified(SystemTime::now() - Duration::from_secs(age_secs)).expect("mtime");
+            p
+        };
+        write("MSTeams_a.log", &[presence("Away")], 300);
+        write("MSTeams_b.log", &[presence("Busy")], 200);
+        write("MSTeams_c.log", &["no presence here".into()], 100);
+        let current = write("MSTeams_d.log", &["nor here".into()], 0);
+
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        open_log(&current, false, &tx).await.expect("open");
+        assert!(matches!(rx.try_recv(), Ok(LogEvent::PresenceChanged(p)) if p == "Busy"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
