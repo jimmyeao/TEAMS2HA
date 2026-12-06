@@ -186,7 +186,8 @@ export default function Settings() {
               autoComplete="off"
             />
             <span className="field-hint">
-              Entities appear as <code>sensor.{(settings.sensorPrefix || "prefix").toLowerCase()}_teamsstatus</code>
+              Entities appear as <code>sensor.{(settings.sensorPrefix.toLowerCase().replace(/[^a-z0-9_-]/gu, "_") || "teams2ha")}_teamsstatus</code>.
+              Characters other than ASCII letters, numbers, underscores, and hyphens are replaced with underscores.
             </span>
           </div>
 

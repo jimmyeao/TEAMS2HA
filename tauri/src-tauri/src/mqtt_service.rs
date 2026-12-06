@@ -62,7 +62,7 @@ impl MqttService {
             anyhow::bail!("no MQTT broker address configured");
         }
 
-        let prefix = settings.sensor_prefix.to_lowercase();
+        let prefix = normalized_sensor_prefix(&settings.sensor_prefix);
         let broker_addr = normalized_broker_address(settings);
         let port = settings.mqtt_port;
 
@@ -341,6 +341,25 @@ fn ensure_rustls_provider() {
     }
 }
 
+fn normalized_sensor_prefix(prefix: &str) -> String {
+    let normalized: String = prefix
+        .to_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if normalized.is_empty() {
+        "teams2ha".into()
+    } else {
+        normalized
+    }
+}
+
 fn normalized_broker_address(settings: &Settings) -> String {
     let address = settings.mqtt_address.trim();
     if !settings.use_websockets || address.is_empty() {
@@ -553,6 +572,19 @@ mod tests {
             theme: "dark".into(),
             color_scheme: "DeepPurple / Lime".into(),
             home_gateway_mac: String::new(),
+        }
+    }
+
+    #[test]
+    fn sensor_prefix_is_safe_for_discovery_topics() {
+        for (input, expected) in [
+            ("MacBook.local", "macbook_local"),
+            ("Desk-PC_42", "desk-pc_42"),
+            ("a/b+# c", "a_b___c"),
+            ("café😀", "caf__"),
+            ("", "teams2ha"),
+        ] {
+            assert_eq!(normalized_sensor_prefix(input), expected);
         }
     }
 
