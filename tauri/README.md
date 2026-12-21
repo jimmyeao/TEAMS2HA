@@ -42,7 +42,11 @@ Both live in `%LOCALAPPDATA%\jimmyeao\Teams2HA\data\`:
 ## MQTT topics
 
 `<prefix>` is the lower-cased sensor prefix from settings (defaults to the machine name).
-Discovery configs are published retained on every connection.
+Characters other than ASCII letters, numbers, `_`, and `-` are replaced with `_`;
+an empty prefix becomes `teams2ha`. Choose distinct prefixes after normalization for
+different devices. Existing prefixes containing other characters will use new MQTT topics
+and entity identifiers, so affected automations may need updating. Discovery configs are
+published retained on every connection.
 
 | Topic | Type |
 |---|---|
