@@ -38,6 +38,10 @@ jobs:
         #    available). It only parses toast XML this app generates itself, so the
         #    DoS-via-malicious-XML vector doesn't apply. The other quick-xml copy
         #    (build-time, via plist) is already bumped to the patched 0.41.0.
+        #  - RUSTSEC-2026-0724: zbus 5.16.0, pulled via notify-rust ->
+        #    tauri-plugin-notification, which requires zbus ^5 (fix is in 6.9.0).
+        #    D-Bus is Linux-only: zbus is not in the Windows or macOS builds, the
+        #    only platforms we ship. Revisit if a Linux build is ever added.
         #
         # Un-ignore each once the upstream chain drops its old constraint.
         run: >
@@ -49,6 +53,7 @@ jobs:
           --ignore RUSTSEC-2026-0382
           --ignore RUSTSEC-2026-0194
           --ignore RUSTSEC-2026-0195
+          --ignore RUSTSEC-2026-0724
 
   clippy:
     name: cargo clippy
