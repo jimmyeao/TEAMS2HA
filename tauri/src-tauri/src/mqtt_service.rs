@@ -175,7 +175,6 @@ impl MqttService {
         let prefix = &self.prefix;
 
         let bool_pairs: &[(&str, &str, bool)] = &[
-            ("switch", "ismuted", state.is_muted),
             ("switch", "isvideoon", state.is_video_on),
             ("binary_sensor", "isinmeeting", state.is_in_meeting),
             (
@@ -185,6 +184,15 @@ impl MqttService {
             ),
             ("binary_sensor", "teamsrunning", state.teams_running),
         ];
+        if let Err(e) = self.client.try_publish(
+            format!("homeassistant/switch/{prefix}/ismuted/state"),
+            QoS::AtLeastOnce,
+            true,
+            mute_payload(state),
+        ) {
+            log::warn!("MQTT publish failed [ismuted]: {e}");
+        }
+
         for (component, id, value) in bool_pairs {
             if let Err(e) = self.client.try_publish(
                 format!("homeassistant/{component}/{prefix}/{id}/state"),
@@ -212,6 +220,17 @@ impl MqttService {
         }
 
         Ok(())
+    }
+}
+
+/// Mute only means something during a meeting. Outside one, publish Home Assistant's
+/// "None" payload, which sets the switch to `unknown`: "OFF" would be indistinguishable
+/// from a live microphone.
+fn mute_payload(state: &MeetingState) -> &'static str {
+    match (state.is_in_meeting, state.is_muted) {
+        (false, _) => "None",
+        (true, true) => "ON",
+        (true, false) => "OFF",
     }
 }
 
@@ -605,6 +624,21 @@ mod tests {
             normalized_broker_address(&settings),
             "wss://broker.example.com:9001/mqtt"
         );
+    }
+
+    #[test]
+    fn mute_is_unknown_outside_a_meeting() {
+        let payload = |is_in_meeting, is_muted| {
+            mute_payload(&MeetingState {
+                is_in_meeting,
+                is_muted,
+                ..Default::default()
+            })
+        };
+        assert_eq!(payload(false, false), "None");
+        assert_eq!(payload(false, true), "None");
+        assert_eq!(payload(true, true), "ON");
+        assert_eq!(payload(true, false), "OFF");
     }
 
     #[test]

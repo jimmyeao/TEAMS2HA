@@ -46,7 +46,7 @@ Discovery configs are published retained on every connection.
 
 | Topic | Type |
 |---|---|
-| `homeassistant/switch/<prefix>/ismuted/state` | switch |
+| `homeassistant/switch/<prefix>/ismuted/state` | switch (`None`, shown as `unknown`, outside a meeting) |
 | `homeassistant/switch/<prefix>/isvideoon/state` | switch |
 | `homeassistant/binary_sensor/<prefix>/isinmeeting/state` | binary sensor |
 | `homeassistant/binary_sensor/<prefix>/hasunreadmessages/state` | binary sensor |
