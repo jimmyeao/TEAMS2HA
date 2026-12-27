@@ -1,9 +1,9 @@
 # Teams2HA releases
 
 **Publication is on hold.** Both Windows installers need a Tauri updater
-signature after Authenticode signing. The existing updater key is available
-in Actions. The step that returns the final installers to that signing
-environment still needs review and approval. Leave the release in draft.
+signature after Authenticode signing. `sign-updater.yml` provides that step,
+but it has not been used for a release yet. Leave the release in draft until
+its signatures and an upgrade from the previous version have been checked.
 
 ## Build and stage
 
@@ -27,9 +27,20 @@ NSIS template require a review of the signing inputs before the next tag.
 2. Extract each installer without running it. Check the embedded app against
    the corresponding signed input, verify publisher and timestamp on all four
    files, and compare the draft asset digests with the verified installers.
-3. Sign the **final** installers with the existing Tauri updater key. Verify
-   both detached signatures against the public key in `tauri.conf.json`.
-   Include both platforms in one `latest.json`.
+3. Sign the **final** installers with the existing Tauri updater key, using the
+   SHA-256 hashes verified in step 2:
+
+   ```sh
+   gh workflow run sign-updater.yml -f tag=vX.Y.Z \
+     -f x64_sha256=HASH -f arm64_sha256=HASH
+   gh run download RUN_ID -n updater-signatures
+   ```
+
+   The workflow only accepts installers in a draft that match those hashes. It
+   checks both signatures against the public key in `tauri.conf.json` and
+   returns them as an artifact, kept for 7 days. It does not change the release.
+   Put each `.sig` beside its verified installer, then verify both again locally
+   and include both platforms in one `latest.json`.
 
    | Platform | Installer and matching `.sig` |
    | --- | --- |
