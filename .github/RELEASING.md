@@ -1,9 +1,9 @@
 # Teams2HA releases
 
-**Publication is on hold.** Both Windows installers need a Tauri updater
-signature after Authenticode signing. `sign-updater.yml` provides that step,
-but it has not been used for a release yet. Leave the release in draft until
-its signatures and an upgrade from the previous version have been checked.
+A tag only creates a draft. Each release is signed, checked and approved
+before it is published. Both Windows installers need two signatures, in this
+order: Authenticode first, then the Tauri updater signature over the final
+file. v1.3.16 was the first release published this way.
 
 ## Build and stage
 
@@ -17,7 +17,10 @@ during packaging. Only these files go into `certum-teams2ha-inputs`.
 - `arm64/teams2ha.exe`
 
 The draft contains the installation notes, changelog and one queue marker.
-Keep the marker intact. Changes to the workflow, Tauri configuration or
+Keep the marker intact. When editing the draft through the API, always send
+`tag_name`, otherwise GitHub clears it and the queue cannot find the draft.
+Never move or reuse a tag: if a draft is abandoned, use the next version.
+Changes to the workflow, Tauri configuration or
 NSIS template require a review of the signing inputs before the next tag.
 
 ## Before publication
@@ -49,5 +52,17 @@ NSIS template require a review of the signing inputs before the next tag.
 
 4. Check all six assets, including the DMG and manifest. An installer change
    invalidates its updater signature and the manifest. Stop on any mismatch.
-5. Obtain separate publication approval. After publication, download both
-   Windows installers and compare them with the verified copies.
+5. Install the signed build over the previous version and test it.
+6. Obtain separate approval for that exact draft, then publish it as the latest
+   release. Don't publish from the GitHub page, which skips the final checks.
+
+## After publication
+
+1. Download all six assets and
+   `releases/latest/download/latest.json` without signing in, and compare them
+   with the approved files.
+2. Use "Check for updates" on a PC running the previous version. Drafts are
+   invisible to the updater, so this cannot be tested earlier.
+3. If either check fails, return the release to draft straight away. That makes
+   the previous version the latest again and stops further updates, but PCs that
+   have already updated stay on the new version.
