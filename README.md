@@ -51,6 +51,6 @@ Muting Teams from the Windows volume mixer or Sound settings is detected separat
 
 Footnote: I have left the old .net source code intact, in case Microsoft reverse their decidion, the new code is in the Tauri folder, if you need to make changes. PRs always welcome :)
 
+## License
 
-
-
+Released under the [MIT License](LICENSE).
