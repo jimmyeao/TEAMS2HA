@@ -45,8 +45,8 @@ Both live in `%LOCALAPPDATA%\jimmyeao\Teams2HA\data\`:
 Characters other than ASCII letters, numbers, `_`, and `-` are replaced with `_`;
 an empty prefix becomes `teams2ha`. Choose distinct prefixes after normalization for
 different devices. Existing prefixes containing other characters will use new MQTT topics
-and entity identifiers, so affected automations may need updating. Discovery configs are
-published retained on every connection.
+and entity identifiers, so affected automations may need updating; the old retained topics are cleared from the
+broker on connect. Discovery configs are published retained on every connection.
 
 | Topic | Type |
 |---|---|
