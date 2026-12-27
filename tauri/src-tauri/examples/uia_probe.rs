@@ -157,7 +157,7 @@ unsafe fn toggle_state(el: &IUIAutomationElement) -> String {
 }
 
 fn bstr(b: Option<windows::core::BSTR>) -> String {
-    b.map(|s| s.to_string()).unwrap_or_default()
+    b.map(|s| s.display().to_string()).unwrap_or_default()
 }
 
 fn is_teams_pid(pid: u32) -> bool {
