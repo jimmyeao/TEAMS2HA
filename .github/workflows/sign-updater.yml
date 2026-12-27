@@ -1,0 +1,134 @@
+name: Sign updater
+
+# Signs the final, Authenticode-signed Windows installers of a draft release with
+# the Tauri updater key. The signatures come back as a workflow artifact. Nothing
+# is uploaded to the release and nothing is published. See .github/RELEASING.md.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Draft release tag, e.g. v1.2.3
+        required: true
+      x64_sha256:
+        description: SHA-256 of the verified x64 installer
+        required: true
+      arm64_sha256:
+        description: SHA-256 of the verified arm64 installer
+        required: true
+
+permissions: {}
+
+concurrency: sign-updater
+
+env:
+  TAG: ${{ inputs.tag }}
+  X64_SHA256: ${{ inputs.x64_sha256 }}
+  ARM64_SHA256: ${{ inputs.arm64_sha256 }}
+
+jobs:
+  # GitHub only shows drafts to a token with write access, so the download is kept
+  # apart from the job that holds the signing key.
+  fetch:
+    if: >-
+      github.ref == 'refs/heads/master' && github.repository == 'jimmyeao/TEAMS2HA' &&
+      github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download the approved installers from the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Tag must be vX.Y.Z"; exit 1; }
+          for sha in "$X64_SHA256" "$ARM64_SHA256"; do
+            [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Expected a lowercase SHA-256"; exit 1; }
+          done
+          drafts=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.tag_name == env.TAG) | .draft')
+          [ "$drafts" = true ] || { echo "::error::Expected exactly one draft for $TAG"; exit 1; }
+          mkdir installers
+          for arch in x64 arm64; do
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir installers \
+              --pattern "Teams2HA_${TAG#v}_$arch-setup.exe"
+          done
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: approved-installers
+          path: installers/
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    needs: fetch
+    if: github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+
+      # Lockfile versions and hashes only, and no package install scripts.
+      - name: Install the Tauri CLI
+        working-directory: tauri
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Install minisign
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq minisign
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: approved-installers
+          path: installers
+
+      - name: Check the installers against the approved hashes
+        run: |
+          set -euo pipefail
+          printf '%s  installers/%s\n' \
+            "$X64_SHA256" "Teams2HA_${TAG#v}_x64-setup.exe" \
+            "$ARM64_SHA256" "Teams2HA_${TAG#v}_arm64-setup.exe" | sha256sum --check --strict
+
+      # The only step that can see the key.
+      - name: Sign
+        working-directory: tauri
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          # The key has no password, but this must be set or the CLI waits for input.
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        run: |
+          set -euo pipefail
+          for arch in x64 arm64; do
+            ./node_modules/.bin/tauri signer sign --app-version "${TAG#v}" \
+              "../installers/Teams2HA_${TAG#v}_$arch-setup.exe" > /dev/null
+          done
+
+      # Uses the public key that installed apps already trust.
+      - name: Verify the signatures
+        run: |
+          set -euo pipefail
+          pubkey=$(jq -er .plugins.updater.pubkey tauri/src-tauri/tauri.conf.json | base64 -d | tail -n1)
+          mkdir signatures
+          for arch in x64 arm64; do
+            name="Teams2HA_${TAG#v}_$arch-setup.exe"
+            base64 -d "installers/$name.sig" > "$name.minisig"
+            comment=$(minisign -V -Q -P "$pubkey" -x "$name.minisig" -m "installers/$name")
+            tr '\t' '\n' <<< "$comment" | grep -Fxq "file:$name"
+            tr '\t' '\n' <<< "$comment" | grep -Fxq "version:${TAG#v}"
+            cp "installers/$name.sig" signatures/
+            echo "Verified $name"
+          done
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: updater-signatures
+          path: signatures/
+          if-no-files-found: error
+          retention-days: 7
