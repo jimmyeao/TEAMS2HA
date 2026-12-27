@@ -63,8 +63,8 @@ export default function StatusBar({ meetingState }) {
       />
       <Tile
         label="Mic"
-        value={isMuted ? "Muted" : "Unmuted"}
-        tone={isMuted ? "err" : "ok"}
+        value={!isInMeeting ? "Not in a meeting" : isMuted ? "Muted" : "Unmuted"}
+        tone={!isInMeeting ? "idle" : isMuted ? "err" : "ok"}
       />
       <Tile
         label="Camera"
