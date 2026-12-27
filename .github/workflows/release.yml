@@ -6,21 +6,27 @@ on:
       - 'v*'
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency: release-${{ github.ref }}
 
 jobs:
-  release:
-    runs-on: windows-latest
+  version:
+    if: >-
+      github.event_name == 'push' && github.ref_type == 'tag' && github.event.created &&
+      github.repository == 'jimmyeao/TEAMS2HA' && github.repository_id == '729568224' &&
+      github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require a version tag
+        run: '[[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
 
-    name: Build (${{ matrix.label }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: x86_64-pc-windows-msvc
-            label: x64
-          - target: aarch64-pc-windows-msvc
-            label: arm64
+  windows:
+    needs: version
+    if: github.triggering_actor == github.repository_owner
+    runs-on: windows-latest
+    outputs:
+      payload: ${{ steps.payload.outputs.artifact-id }}
 
     steps:
       - name: Checkout
@@ -30,7 +36,10 @@ jobs:
         shell: pwsh
         working-directory: tauri
         run: |
-          $tag = "${{ github.ref_name }}"
+          # Preserve the reviewed recipe before stamping the app version.
+          New-Item -ItemType Directory inputs | Out-Null
+          Copy-Item src-tauri/tauri.conf.json inputs/
+          $tag = $env:GITHUB_REF_NAME
           $version = $tag -replace '^v', ''
           if ($version -notmatch '^\d+\.\d+\.\d+$') {
             Write-Error "Tag '$tag' must be X.Y.Z semver (e.g. v1.2.3). Aborting."
@@ -54,66 +63,53 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: x86_64-pc-windows-msvc,aarch64-pc-windows-msvc
 
       - name: Cache Rust build
         uses: swatinem/rust-cache@v2
         with:
           workspaces: tauri/src-tauri -> target
-          key: ${{ matrix.target }}
 
       - name: Install frontend dependencies
         run: npm ci
         working-directory: tauri
 
-      - name: Build and publish release
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Signs the updater artifacts. Without this the build still succeeds but
-          # produces no .sig files, and clients reject the update.
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          # The signing key has no password, but this must still be present and empty:
-          # if the variable is unset entirely the CLI prompts for a password on stdin
-          # and the job hangs until it times out. GitHub rejects empty secret values,
-          # so it is hardcoded here rather than stored as a secret.
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+      # Tauri patches the bundle type into the app during bundling. Take the
+      # patched EXE out of each temporary NSIS bundle, never ship those bundles.
+      - name: Stage unsigned Windows apps for local packaging
+        working-directory: tauri
+        shell: pwsh
+        run: |
+          '{"bundle":{"createUpdaterArtifacts":false}}' | Set-Content no-updater.json
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          foreach ($arch in @('x64', 'arm64')) {
+            $cpu = if ($arch -eq 'x64') { 'x86_64' } else { 'aarch64' }
+            $target = "$cpu-pc-windows-msvc"
+            npm run tauri build -- --target $target --bundles nsis --config "$PWD/no-updater.json"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $setup = "src-tauri/target/$target/release/bundle/nsis/Teams2HA_${version}_$arch-setup.exe"
+            7z e $setup "-oinputs/$arch" teams2ha.exe -y
+            if ($LASTEXITCODE -or !(Test-Path "inputs/$arch/teams2ha.exe" -PathType Leaf)) {
+              throw "Missing bundled app for $arch"
+            }
+          }
+
+      - name: Queue Windows packaging inputs
+        id: payload
+        uses: actions/upload-artifact@v4
         with:
-          projectPath: tauri
-          tagName: ${{ github.ref_name }}
-          releaseName: Teams2HA ${{ github.ref_name }}
-          releaseBody: |
-            ## Installation
-            Download the installer for your architecture and run it.
-            No administrator rights required — installs per-user to `%LOCALAPPDATA%`.
-
-            | File | Architecture |
-            |------|-------------|
-            | `Teams2HA_*_x64-setup.exe` | Windows Intel / AMD (most PCs) |
-            | `Teams2HA_*_arm64-setup.exe` | Windows ARM64 (Surface Pro X, Copilot+ PCs) |
-            | `Teams2HA_*_aarch64.dmg` | macOS Apple Silicon (signed and notarized) |
-
-            If you previously had the .NET version installed, it will be automatically
-            removed on first launch of the new version.
-          releaseDraft: false
-          prerelease: false
-          args: --target ${{ matrix.target }}
-          # Must be explicitly false: it defaults to true, and with a build matrix each
-          # job then publishes a latest.json describing only its own architecture, the
-          # second overwriting the first. The combined manifest is assembled once, in
-          # the job below. Left at the default, a client checking for updates midway
-          # through a release could fetch a manifest that omits its own architecture.
-          includeUpdaterJson: false
+          name: certum-teams2ha-inputs
+          if-no-files-found: error
+          path: |
+            tauri/inputs/tauri.conf.json
+            tauri/inputs/x64/teams2ha.exe
+            tauri/inputs/arm64/teams2ha.exe
 
   release-macos:
-    # Gated on the Windows release job so the GitHub Release already exists by the time
-    # this uploads to it — `gh release upload` doesn't create one, only attaches to it.
-    needs: release
+    needs: version
+    if: github.triggering_actor == github.repository_owner
     runs-on: macos-15
     name: Build (macOS arm64)
-    # A build failure here (e.g. a bad cert, or the still-WIP macOS port hitting a real
-    # compile issue) must not take down the Windows release that already succeeded.
-    continue-on-error: true
 
     steps:
       - name: Checkout
@@ -124,7 +120,7 @@ jobs:
         working-directory: tauri
         run: |
           set -euo pipefail
-          tag="${{ github.ref_name }}"
+          tag="$GITHUB_REF_NAME"
           version="${tag#v}"
           if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::Tag '$tag' must be X.Y.Z semver (e.g. v1.2.3). Aborting."
@@ -184,90 +180,80 @@ jobs:
           fi
           npm run tauri build -- --target aarch64-apple-darwin --bundles dmg
 
-      - name: Upload dmg to the release
-        working-directory: tauri
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          gh release upload "$TAG" src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg --repo "$REPO" --clobber
+      - name: Stage signed macOS DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: teams2ha-macos-arm64
+          path: tauri/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error
 
-  # The updater endpoint in tauri.conf.json points at this file. It must list every
-  # architecture, so it can only be built after all matrix jobs have uploaded their
-  # installers and signatures.
-  updater-manifest:
-    needs: release
+  draft:
+    needs: [windows, release-macos]
+    if: github.triggering_actor == github.repository_owner
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - name: Build and upload latest.json
-        shell: bash
+      - uses: actions/download-artifact@v4
+        with:
+          name: teams2ha-macos-arm64
+          path: macos
+
+      - name: Create the Certum draft and attach the DMG
+        uses: actions/github-script@v8
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          version="${TAG#v}"
-
-          gh release download "$TAG" --repo "$REPO" --pattern '*-setup.exe.sig' --dir sigs
-
-          # Fail loudly rather than publishing a manifest that silently omits an
-          # architecture — a missing .sig means that build was not signed.
-          x64_sig_file=$(find sigs -name '*x64-setup.exe.sig' | head -n1)
-          arm_sig_file=$(find sigs -name '*arm64-setup.exe.sig' | head -n1)
-          for f in "$x64_sig_file" "$arm_sig_file"; do
-            if [ -z "$f" ] || [ ! -s "$f" ]; then
-              echo "::error::Missing or empty updater signature. Is TAURI_SIGNING_PRIVATE_KEY set?"
-              exit 1
-            fi
-          done
-
-          base="https://github.com/$REPO/releases/download/$TAG"
-
-          # jq --arg handles JSON escaping; signatures must not be interpolated raw.
-          jq -n \
-            --arg version "$version" \
-            --arg pub_date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            --arg x64_sig "$(cat "$x64_sig_file")" \
-            --arg x64_url "$base/$(basename "$x64_sig_file" .sig)" \
-            --arg arm_sig "$(cat "$arm_sig_file")" \
-            --arg arm_url "$base/$(basename "$arm_sig_file" .sig)" \
-            '{
-              version: $version,
-              pub_date: $pub_date,
-              platforms: {
-                "windows-x86_64":  { signature: $x64_sig, url: $x64_url },
-                "windows-aarch64": { signature: $arm_sig, url: $arm_url }
+          ARTIFACT_ID: ${{ needs.windows.outputs.payload }}
+        with:
+          script: |
+            const fs = require('node:fs')
+            const { GITHUB_RUN_ID: run, GITHUB_RUN_ATTEMPT: attempt,
+                    ARTIFACT_ID: artifact, GITHUB_REF_NAME: tag } = process.env
+            if (![run, attempt, artifact].every(n => /^[1-9][0-9]*$/.test(n))) {
+              throw new Error('Missing queue identity')
+            }
+            const name = `Teams2HA_${tag.slice(1)}_aarch64.dmg`
+            const data = fs.readFileSync('macos/' + name)
+            if (!data.length) throw new Error('Empty DMG')
+            const api = github.rest.repos
+            const params = { ...context.repo, tag_name: tag }
+            const releases = await github.paginate(api.listReleases, { ...context.repo, per_page: 100 })
+            const matching = releases.filter(r => r.tag_name === tag)
+            const marker = `<!-- certum-v2:${run}:${attempt}:${artifact} -->`
+            const digest = 'sha256:' + require('node:crypto').createHash('sha256').update(data).digest('hex')
+            // A retry can finish an interrupted draft upload, never replace an asset
+            // or point an already signed draft at different inputs.
+            if (matching.length) {
+              const [r] = matching
+              const prior = r.body?.match(/<!-- certum-v2:(\d+):(\d+):(\d+) -->/g) || []
+              if (matching.length !== 1 || !r.draft || r.author.login !== 'github-actions[bot]' ||
+                  prior.length !== 1 || r.body.split('certum-v2:').length !== 2 ||
+                  !prior[0].startsWith(`<!-- certum-v2:${run}:`) ||
+                  r.assets.some(a => a.name !== name || a.digest !== digest || a.state !== 'uploaded')) {
+                throw new Error('Conflicting release or assets. Inspect before retrying.')
               }
-            }' > latest.json
-
-          cat latest.json
-          gh release upload "$TAG" latest.json --repo "$REPO" --clobber
-
-      - name: Append auto-generated changelog to release notes
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-
-          # Diffs merged PRs/commits since the previous tag; GitHub picks the
-          # previous tag automatically when target_commitish/previous_tag_name
-          # are omitted.
-          changelog=$(gh api "repos/$REPO/releases/generate-notes" \
-            -f tag_name="$TAG" \
-            --jq '.body')
-
-          current_body=$(gh release view "$TAG" --repo "$REPO" --json body --jq '.body')
-
-          {
-            printf '%s\n' "$current_body"
-            printf '\n---\n\n'
-            printf '%s\n' "$changelog"
-          } > combined_notes.md
-
-          gh release edit "$TAG" --repo "$REPO" --notes-file combined_notes.md
+              const release = { ...context.repo, release_id: r.id }
+              if (!r.assets.length) await api.uploadReleaseAsset({ ...release, name, data })
+              await api.updateRelease({ ...release, body: r.body.replace(prior[0], marker) })
+              return
+            }
+            const notes = (await api.generateReleaseNotes(params)).data.body
+            if (notes.includes('certum-v2:')) throw new Error('Unexpected marker in release notes')
+            const body = [
+              "## Installation",
+              "Download the installer for your architecture and run it.",
+              "No administrator rights required — installs per-user to `%LOCALAPPDATA%`.",
+              "",
+              "| File | Architecture |",
+              "|------|-------------|",
+              "| `Teams2HA_*_x64-setup.exe` | Windows Intel / AMD (most PCs) |",
+              "| `Teams2HA_*_arm64-setup.exe` | Windows ARM64 (Surface Pro X, Copilot+ PCs) |",
+              "| `Teams2HA_*_aarch64.dmg` | macOS Apple Silicon (signed and notarized) |",
+              "",
+              "If you previously had the .NET version installed, it will be automatically",
+              "removed on first launch of the new version.",
+              '', '---', '', notes, '', marker
+            ].join('\n')
+            const { data: draft } = await api.createRelease({
+              ...params, target_commitish: context.sha, name: 'Teams2HA ' + tag, draft: true, body
+            })
+            await api.uploadReleaseAsset({ ...context.repo, release_id: draft.id, name, data })
