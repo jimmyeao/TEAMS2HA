@@ -219,7 +219,7 @@ impl Uia {
         let mut mute = cached_mute
             .as_ref()
             .and_then(|el| el.CurrentName().ok())
-            .and_then(|name| classify(&name.to_string()));
+            .and_then(|name| classify(&name.display().to_string()));
         if mute.is_none() {
             *cached_mute = None;
         }
@@ -227,7 +227,7 @@ impl Uia {
         let mut video = cached_video
             .as_ref()
             .and_then(|el| el.CurrentName().ok())
-            .and_then(|name| classify_camera(&name.to_string()));
+            .and_then(|name| classify_camera(&name.display().to_string()));
         if video.is_none() {
             *cached_video = None;
         }
@@ -290,7 +290,7 @@ impl Uia {
                     Err(_) => continue,
                 };
                 let name = match btn.CurrentName() {
-                    Ok(s) => s.to_string(),
+                    Ok(s) => s.display().to_string(),
                     Err(_) => continue,
                 };
 
