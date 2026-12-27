@@ -42,11 +42,15 @@ Both live in `%LOCALAPPDATA%\jimmyeao\Teams2HA\data\`:
 ## MQTT topics
 
 `<prefix>` is the lower-cased sensor prefix from settings (defaults to the machine name).
-Discovery configs are published retained on every connection.
+Characters other than ASCII letters, numbers, `_`, and `-` are replaced with `_`;
+an empty prefix becomes `teams2ha`. Choose distinct prefixes after normalization for
+different devices. Existing prefixes containing other characters will use new MQTT topics
+and entity identifiers, so affected automations may need updating; the old retained topics are cleared from the
+broker on connect. Discovery configs are published retained on every connection.
 
 | Topic | Type |
 |---|---|
-| `homeassistant/switch/<prefix>/ismuted/state` | switch |
+| `homeassistant/switch/<prefix>/ismuted/state` | switch (`None`, shown as `unknown`, outside a meeting) |
 | `homeassistant/switch/<prefix>/isvideoon/state` | switch |
 | `homeassistant/binary_sensor/<prefix>/isinmeeting/state` | binary sensor |
 | `homeassistant/binary_sensor/<prefix>/hasunreadmessages/state` | binary sensor |
